@@ -334,29 +334,56 @@ async function processZipFile(file) {
         });
         debugLog(`Files in ZIP: ${fileList.slice(0, 10).join(', ')}${fileList.length > 10 ? '...' : ''}`);
         
-        // Check for required files
-        const hasConversations = contents.file('conversations.json') !== null;
+        // Check for required files - look for conversations*.json files
+        const conversationFiles = [];
+        contents.forEach((relativePath, file) => {
+            if (file.name.match(/^conversations(-\d+)?\.json$/)) {
+                conversationFiles.push(file.name);
+            }
+        });
+
         const hasChatHtml = contents.file('chat.html') !== null;
-        
-        debugLog(`Required files check - conversations.json: ${hasConversations}, chat.html: ${hasChatHtml}`);
-        
-        if (!hasConversations) {
-            throw new Error('Required file "conversations.json" not found in the ZIP file. This may not be a valid ChatGPT export.');
+
+        debugLog(`Found conversation files: ${conversationFiles.join(', ')}`);
+        debugLog(`chat.html found: ${hasChatHtml}`);
+
+        if (conversationFiles.length === 0) {
+            throw new Error('No conversation JSON files (conversations.json or conversations-*.json) found in the ZIP file. This may not be a valid ChatGPT export.');
         }
-        
-        // Extract conversations.json
+
+        // Extract and merge all conversation JSON files
         loadingProgressBar.style.width = '40%';
         loadingText.textContent = 'Loading conversations...';
+
+        debugLog(`Extracting ${conversationFiles.length} conversation file(s)...`);
         
-        debugLog('Extracting conversations.json...');
-        const conversationsJson = await contents.file('conversations.json').async('text');
+        // Sort files to ensure proper order (conversations.json first, then conversations-000.json, etc.)
+        conversationFiles.sort((a, b) => {
+            if (a === 'conversations.json') return -1;
+            if (b === 'conversations.json') return 1;
+            return a.localeCompare(b);
+        });
+
+        conversationsData = [];
         
-        try {
-            conversationsData = JSON.parse(conversationsJson);
-            debugLog(`Loaded ${conversationsData.length} conversations`);
-        } catch (e) {
-            throw new Error(`Failed to parse conversations.json: ${e.message}`);
+        for (const fileName of conversationFiles) {
+            try {
+                debugLog(`Reading ${fileName}...`);
+                const conversationsJson = await contents.file(fileName).async('text');
+                const parsedData = JSON.parse(conversationsJson);
+                
+                if (Array.isArray(parsedData)) {
+                    conversationsData = conversationsData.concat(parsedData);
+                    debugLog(`Loaded ${parsedData.length} conversations from ${fileName}`);
+                } else {
+                    debugLog(`Warning: ${fileName} does not contain an array, skipping`);
+                }
+            } catch (e) {
+                throw new Error(`Failed to parse ${fileName}: ${e.message}`);
+            }
         }
+
+        debugLog(`Total conversations loaded: ${conversationsData.length}`);
         
         // Extract assets mapping from chat.html if available
         if (hasChatHtml) {
@@ -505,22 +532,48 @@ async function attemptRepair() {
             loadingProgressBar.style.width = '80%';
             loadingText.textContent = 'Processing recovered data...';
             
-            // Check for required files
-            const hasConversations = contents.file('conversations.json') !== null;
-            
-            if (!hasConversations) {
-                throw new Error('Required file "conversations.json" not found in the repaired ZIP file.');
+            // Check for required files - look for conversations*.json files
+            const conversationFiles = [];
+            contents.forEach((relativePath, file) => {
+                if (file.name.match(/^conversations(-\d+)?\.json$/)) {
+                    conversationFiles.push(file.name);
+                }
+            });
+
+            if (conversationFiles.length === 0) {
+                throw new Error('No conversation JSON files (conversations.json or conversations-*.json) found in the repaired ZIP file.');
             }
+
+            debugLog(`Found ${conversationFiles.length} conversation file(s) in repaired ZIP`);
+
+            // Sort files to ensure proper order
+            conversationFiles.sort((a, b) => {
+                if (a === 'conversations.json') return -1;
+                if (b === 'conversations.json') return 1;
+                return a.localeCompare(b);
+            });
+
+            // Extract and merge all conversation JSON files
+            conversationsData = [];
             
-            // Extract conversations.json
-            const conversationsJson = await contents.file('conversations.json').async('text');
-            
-            try {
-                conversationsData = JSON.parse(conversationsJson);
-                debugLog(`Loaded ${conversationsData.length} conversations from repaired file`);
-            } catch (e) {
-                throw new Error(`Failed to parse conversations.json from repaired file: ${e.message}`);
+            for (const fileName of conversationFiles) {
+                try {
+                    debugLog(`Reading ${fileName} from repaired file...`);
+                    const conversationsJson = await contents.file(fileName).async('text');
+                    const parsedData = JSON.parse(conversationsJson);
+                    
+                    if (Array.isArray(parsedData)) {
+                        conversationsData = conversationsData.concat(parsedData);
+                        debugLog(`Loaded ${parsedData.length} conversations from ${fileName}`);
+                    } else {
+                        debugLog(`Warning: ${fileName} does not contain an array, skipping`);
+                    }
+                } catch (e) {
+                    throw new Error(`Failed to parse ${fileName} from repaired file: ${e.message}`);
+                }
             }
+
+            debugLog(`Total conversations loaded from repaired file: ${conversationsData.length}`);
             
             // Try to extract assets mapping if chat.html exists
             const hasChatHtml = contents.file('chat.html') !== null;
